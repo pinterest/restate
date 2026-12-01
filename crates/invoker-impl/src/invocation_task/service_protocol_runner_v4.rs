@@ -1889,6 +1889,8 @@ where
 mod tests {
     use std::collections::HashMap;
 
+    use http_body_util::BodyExt;
+
     use restate_types::identifiers::{PartitionProcessorRpcRequestId, SubscriptionId};
     use restate_types::journal::raw::RawEntryCodec;
     use restate_types::schema::Schema;
@@ -1986,6 +1988,71 @@ mod tests {
                 .erase_enrichment(),
         );
         assert_eq!(input_headers(v1_entry).unwrap(), headers);
+    }
+
+    #[tokio::test]
+    async fn journal_headers_reach_http2_bidirectional_streaming_request() {
+        let input_entry = JournalEntry::JournalV2(StoredRawEntry::new(
+            StoredRawEntryHeader::new(MillisSinceEpoch::now()),
+            Entry::Command(
+                InputCommand {
+                    headers: vec![Header::new("x-forwarded-user", "alice")],
+                    payload: Bytes::new(),
+                    name: Default::default(),
+                }
+                .into(),
+            )
+            .encode::<ServiceProtocolV4Codec>(),
+        ));
+        let forwarded_headers = select_forwarded_headers(
+            &[(
+                header_name("x-forwarded-user"),
+                header_name("restate-forwarded-x-forwarded-user"),
+            )],
+            &input_headers(input_entry).unwrap(),
+        );
+
+        let deployment = Deployment::mock();
+        assert!(matches!(
+            &deployment.ty,
+            DeploymentType::Http {
+                protocol_type: ProtocolType::BidiStream,
+                http_version: http::Version::HTTP_2,
+                ..
+            }
+        ));
+        let (http_stream_tx, request) = ServiceProtocolRunner::<Schema>::prepare_request(
+            PathAndQuery::from_static("/invoke/Greeter/greet"),
+            deployment,
+            ServiceProtocolVersion::V5,
+            &InvocationId::mock_random(),
+            &SpanContext::empty_context(),
+            None,
+            forwarded_headers,
+        );
+
+        assert!(matches!(
+            request.address(),
+            Endpoint::Http(_, Some(http::Version::HTTP_2), _)
+        ));
+        assert_eq!(
+            request.headers().get("restate-forwarded-x-forwarded-user"),
+            Some(&HeaderValue::from_static("alice"))
+        );
+
+        let (_parts, mut body) = request.into_parts();
+        for data in [
+            Bytes::from_static(b"journal-1"),
+            Bytes::from_static(b"journal-2"),
+        ] {
+            http_stream_tx
+                .send(Ok(http_body::Frame::data(data.clone())))
+                .unwrap();
+            assert_eq!(
+                body.frame().await.unwrap().unwrap().into_data().unwrap(),
+                data
+            );
+        }
     }
 
     #[test]

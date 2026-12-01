@@ -76,7 +76,11 @@ pub async fn run_echo_server(stream: DuplexStream, config: std::sync::Arc<Server
     while let Some(request) = h2.accept().await {
         let (request, mut send_response) = request.unwrap();
         tokio::spawn(async move {
-            let response = Response::builder().status(StatusCode::OK).body(()).unwrap();
+            let mut response = Response::builder().status(StatusCode::OK);
+            if let Some(value) = request.headers().get("x-test-forwarded") {
+                response = response.header("x-test-forwarded", value);
+            }
+            let response = response.body(()).unwrap();
             let mut send_stream = send_response.send_response(response, false).unwrap();
             let mut request_body = request.into_body();
 
