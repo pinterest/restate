@@ -1324,6 +1324,7 @@ mod test {
             .request(
                 Request::builder()
                     .uri("http://test-host:80")
+                    .header("x-test-forwarded", "alice")
                     .body(http_body_util::StreamBody::new(
                         tokio_stream::wrappers::ReceiverStream::new(rx),
                     ))
@@ -1331,6 +1332,8 @@ mod test {
             )
             .await
             .unwrap();
+
+        assert_eq!(resp.headers().get("x-test-forwarded").unwrap(), "alice");
 
         let mut body = resp.into_body();
 

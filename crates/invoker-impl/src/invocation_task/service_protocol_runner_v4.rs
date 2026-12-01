@@ -1599,16 +1599,13 @@ pub struct InvokeRequest {
 }
 
 /// Reads the headers of the invocation's input command, journal entry 0.
-/// Only ingress invocations forward headers. Other sources carry headers their caller picked, e.g.
-/// a service sets the headers of the invocations it makes with `ctx.call`.
+/// Ingress, service, and restart-as-new invocations forward headers. Service invocation headers
+/// are selected by the calling service, e.g. with `ctx.call`. Restart-as-new reuses the headers
+/// from the copied input command.
 fn forwards_invocation_headers(source: &Source) -> bool {
     match source {
-        Source::Ingress(_) => true,
-        Source::Subscription(_)
-        | Source::Service(..)
-        | Source::RestartAsNew(_)
-        | Source::Ingestion
-        | Source::Internal => false,
+        Source::Ingress(_) | Source::Service(..) | Source::RestartAsNew(_) => true,
+        Source::Subscription(_) | Source::Ingestion | Source::Internal => false,
     }
 }
 
@@ -1892,6 +1889,8 @@ where
 mod tests {
     use std::collections::HashMap;
 
+    use http_body_util::BodyExt;
+
     use restate_types::identifiers::{PartitionProcessorRpcRequestId, SubscriptionId};
     use restate_types::journal::raw::RawEntryCodec;
     use restate_types::schema::Schema;
@@ -1905,16 +1904,22 @@ mod tests {
     }
 
     #[test]
-    fn only_ingress_invocations_forward_headers() {
+    fn ingress_service_and_restart_as_new_invocations_forward_headers() {
         assert!(forwards_invocation_headers(&Source::Ingress(
             PartitionProcessorRpcRequestId::new()
         )));
 
         let invocation_id = InvocationId::mock_random();
+        assert!(forwards_invocation_headers(&Source::Service(
+            invocation_id,
+            InvocationTarget::mock_service()
+        )));
+        assert!(forwards_invocation_headers(&Source::RestartAsNew(
+            invocation_id
+        )));
+
         for source in [
             Source::Subscription(SubscriptionId::new()),
-            Source::Service(invocation_id, InvocationTarget::mock_service()),
-            Source::RestartAsNew(invocation_id),
             Source::Ingestion,
             Source::Internal,
         ] {
@@ -1983,6 +1988,71 @@ mod tests {
                 .erase_enrichment(),
         );
         assert_eq!(input_headers(v1_entry).unwrap(), headers);
+    }
+
+    #[tokio::test]
+    async fn journal_headers_reach_http2_bidirectional_streaming_request() {
+        let input_entry = JournalEntry::JournalV2(StoredRawEntry::new(
+            StoredRawEntryHeader::new(MillisSinceEpoch::now()),
+            Entry::Command(
+                InputCommand {
+                    headers: vec![Header::new("x-forwarded-user", "alice")],
+                    payload: Bytes::new(),
+                    name: Default::default(),
+                }
+                .into(),
+            )
+            .encode::<ServiceProtocolV4Codec>(),
+        ));
+        let forwarded_headers = select_forwarded_headers(
+            &[(
+                header_name("x-forwarded-user"),
+                header_name("restate-forwarded-x-forwarded-user"),
+            )],
+            &input_headers(input_entry).unwrap(),
+        );
+
+        let deployment = Deployment::mock();
+        assert!(matches!(
+            &deployment.ty,
+            DeploymentType::Http {
+                protocol_type: ProtocolType::BidiStream,
+                http_version: http::Version::HTTP_2,
+                ..
+            }
+        ));
+        let (http_stream_tx, request) = ServiceProtocolRunner::<Schema>::prepare_request(
+            PathAndQuery::from_static("/invoke/Greeter/greet"),
+            deployment,
+            ServiceProtocolVersion::V5,
+            &InvocationId::mock_random(),
+            &SpanContext::empty_context(),
+            None,
+            forwarded_headers,
+        );
+
+        assert!(matches!(
+            request.address(),
+            Endpoint::Http(_, Some(http::Version::HTTP_2), _)
+        ));
+        assert_eq!(
+            request.headers().get("restate-forwarded-x-forwarded-user"),
+            Some(&HeaderValue::from_static("alice"))
+        );
+
+        let (_parts, mut body) = request.into_parts();
+        for data in [
+            Bytes::from_static(b"journal-1"),
+            Bytes::from_static(b"journal-2"),
+        ] {
+            http_stream_tx
+                .send(Ok(http_body::Frame::data(data.clone())))
+                .unwrap();
+            assert_eq!(
+                body.frame().await.unwrap().unwrap().into_data().unwrap(),
+                data
+            );
+        }
     }
 
     #[test]
