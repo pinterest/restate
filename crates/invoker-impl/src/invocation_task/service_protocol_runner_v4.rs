@@ -1599,16 +1599,13 @@ pub struct InvokeRequest {
 }
 
 /// Reads the headers of the invocation's input command, journal entry 0.
-/// Only ingress invocations forward headers. Other sources carry headers their caller picked, e.g.
-/// a service sets the headers of the invocations it makes with `ctx.call`.
+/// Ingress, service, and restart-as-new invocations forward headers. Service invocation headers
+/// are selected by the calling service, e.g. with `ctx.call`. Restart-as-new reuses the headers
+/// from the copied input command.
 fn forwards_invocation_headers(source: &Source) -> bool {
     match source {
-        Source::Ingress(_) => true,
-        Source::Subscription(_)
-        | Source::Service(..)
-        | Source::RestartAsNew(_)
-        | Source::Ingestion
-        | Source::Internal => false,
+        Source::Ingress(_) | Source::Service(..) | Source::RestartAsNew(_) => true,
+        Source::Subscription(_) | Source::Ingestion | Source::Internal => false,
     }
 }
 
@@ -1905,16 +1902,22 @@ mod tests {
     }
 
     #[test]
-    fn only_ingress_invocations_forward_headers() {
+    fn ingress_service_and_restart_as_new_invocations_forward_headers() {
         assert!(forwards_invocation_headers(&Source::Ingress(
             PartitionProcessorRpcRequestId::new()
         )));
 
         let invocation_id = InvocationId::mock_random();
+        assert!(forwards_invocation_headers(&Source::Service(
+            invocation_id,
+            InvocationTarget::mock_service()
+        )));
+        assert!(forwards_invocation_headers(&Source::RestartAsNew(
+            invocation_id
+        )));
+
         for source in [
             Source::Subscription(SubscriptionId::new()),
-            Source::Service(invocation_id, InvocationTarget::mock_service()),
-            Source::RestartAsNew(invocation_id),
             Source::Ingestion,
             Source::Internal,
         ] {

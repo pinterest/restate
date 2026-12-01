@@ -1,11 +1,12 @@
-# Release Notes: Forward selected ingress headers to services as HTTP headers
+# Release Notes: Forward selected invocation headers to services as HTTP headers
 
 ## New Feature
 
 ### What Changed
 
-Two new invoker options let operators choose which headers from an ingress request reach the
-service deployment as HTTP request headers (event headers for Lambda deployments):
+Two new invoker options let operators choose which headers from an ingress request, a call from
+another service, or a restart-as-new invocation reach the service deployment as HTTP request
+headers (event headers for Lambda deployments):
 
 - `worker.invoker.forward-invocation-headers`: the header names to forward. Default: empty.
 - `worker.invoker.header-forwarded-prefix`: an optional prefix added to the forwarded names.
@@ -19,25 +20,28 @@ forward-invocation-headers = ["x-forwarded-user", "x-request-id"]
 header-forwarded-prefix = "restate-forwarded-"
 ```
 
-With this config, an ingress request carrying `x-forwarded-user: alice` reaches the service
-with the HTTP header `restate-forwarded-x-forwarded-user: alice`.
+With this config, an ingress request, service call, or restart-as-new invocation carrying
+`x-forwarded-user: alice` reaches the service with the HTTP header
+`restate-forwarded-x-forwarded-user: alice`.
 
 ### Why This Matters
 
-Until now, ingress headers reached a service only inside the invocation's input. A proxy or
-sidecar in front of the service, such as Envoy running an authorization check, could not see
-them.
+Until now, ingress, service-call, and restart-as-new headers reached a service only inside the
+invocation's input. A proxy or sidecar in front of the service, such as Envoy running an
+authorization check, could not see them.
 
-Forwarding is limited on purpose. Only invocations that came in through the HTTP ingress
-forward headers. Calls from other services, Kafka subscriptions, restarts and the gRPC
-ingestion API never do. This matters because a service controls the headers on the calls it
-makes, so it could otherwise pass an identity header it made up downstream.
+Forwarding is limited on purpose. Only invocations that came in through the HTTP ingress, from
+another service, or from restart-as-new forward headers. Kafka subscriptions and the gRPC
+ingestion API never do. A service controls the headers on its calls, so do not allowlist an
+identity or authorization header unless downstream deployments trust callers to set it.
 
 ### Impact on Users
 
 - No change unless `forward-invocation-headers` is set.
 - Only the first value of each listed header is forwarded. Listed headers missing from the
   request are skipped.
+- Restart-as-new forwards the headers stored in the copied input. Time-limited credentials can
+  therefore expire before the restarted invocation runs.
 - A forwarded header never replaces a header Restate or the deployment already sets on the
   request.
 - The configuration is rejected, at startup or on reload, if a forwarded name, after the

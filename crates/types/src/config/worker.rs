@@ -567,15 +567,16 @@ pub struct InvokerOptions {
 
     /// # Forward invocation headers
     ///
-    /// Names of request headers received by the HTTP ingress that the invoker also sends to the
-    /// service deployment as request headers. Without this, invocation headers reach the
-    /// service only inside the invocation's input.
+    /// Names of request headers received by the HTTP ingress or set by a calling service that the
+    /// invoker also sends to the service deployment as request headers. Restart-as-new invocations
+    /// forward headers from their copied input. Without this, invocation headers reach the service
+    /// only inside the invocation's input.
     ///
-    /// Only invocations that came in through the HTTP ingress forward headers. Invocations made
-    /// by other services, Kafka subscriptions, restarts and the ingestion API never do. This
-    /// requires `experimental-enable-invocation-source-ingestion`, since without it the
-    /// ingestion API marks its invocations as ingress invocations. Set that flag on every node
-    /// that runs the ingress, not only on the workers.
+    /// Only invocations that came in through the HTTP ingress, from another service, or from
+    /// restart-as-new forward headers. Kafka subscriptions and the ingestion API never do. This
+    /// requires `experimental-enable-invocation-source-ingestion`, since without it the ingestion
+    /// API marks its invocations as ingress invocations. Set that flag on every node that runs the
+    /// ingress, not only on the workers.
     ///
     /// Headers missing from the invocation are skipped. A forwarded header never replaces a
     /// header Restate or the deployment already sets, and names that collide with Restate's own
